@@ -1,18 +1,51 @@
-# Start only the licensed Windows SUMO API and its watchdog.
-# The Docker React frontend, Docker FastAPI and Nginx are NOT started here.
-# This command stays running for Task Scheduler to supervise the watchdog.
+# Windows SUMO service only. Docker frontend, Docker FastAPI and Nginx are separate.
+# Keep this PowerShell process in foreground so Task Scheduler can supervise it.
 $ErrorActionPreference = 'Stop'
 $projectDir = $PSScriptRoot
 $backendDir = Join-Path $projectDir 'backend'
 $logsDir = Join-Path $projectDir 'logs'
-$python = 'C:\ProgramData\miniconda3\envs\sumo_web\python.exe'
+$conda = 'C:\ProgramData\miniconda3\Scripts\conda.exe'
+$condaEnv = 'sumo_web'
 $watchdog = Join-Path $backendDir 'scripts\sumo_watchdog.py'
 
-if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { throw "SUMO Python not found: $python" }
-if (-not (Test-Path -LiteralPath $watchdog -PathType Leaf)) { throw "SUMO watchdog not found: $watchdog" }
+if (-not (Test-Path -LiteralPath $conda -PathType Leaf)) {
+    throw "Conda executable not found: $conda"
+}
+if (-not (Test-Path -LiteralPath $watchdog -PathType Leaf)) {
+    throw "SUMO watchdog script not found: $watchdog"
+}
 New-Item -ItemType Directory -Force -Path $logsDir | Out-Null
 
-# Preserve the existing SUMO / MySQL configuration on Windows only.
+# This is a convenience check, not the synchronization primitive. The Python
+# watchdog also holds an exclusive lock for the whole process lifetime.
+$existing = @(
+    Get-CimInstance Win32_Process -ErrorAction Stop |
+    Where-Object {
+        $_.Name -in @('python.exe', 'pythonw.exe') -and
+        $_.CommandLine -match 'sumo_watchdog\.py'
+    }
+)
+if ($existing.Count -gt 0) {
+    Write-Host "Windows SUMO watchdog already running (PID: $(($existing.ProcessId -join ', ')))."
+    exit 0
+}
+
+# Port 8000 is intentionally used by the Windows SUMO API; the WSL2 Docker
+# stack uses its own internal FastAPI and forwards SUMO requests to Windows.
+# Never replace another Windows service already listening on this port.
+$listener = Get-NetTCPConnection -LocalAddress '127.0.0.1' -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue
+if ($listener) {
+    try {
+        $health = Invoke-RestMethod 'http://127.0.0.1:8000/api/sumo/health' -TimeoutSec 3 -ErrorAction Stop
+    }
+    catch { $health = $null }
+    if ($health.service -ne 'windows-sumo') {
+        throw 'Windows port 8000 is occupied by a different or unresponsive service. Stop the old Windows FastAPI watchdog first; Docker is not affected.'
+    }
+}
+
+# Preserve the same Conda activation environment as the original start.ps1,
+# including Windows DLL search paths and any conda activation scripts.
 $databaseEnv = Join-Path $backendDir 'database\.env'
 if (Test-Path -LiteralPath $databaseEnv -PathType Leaf) {
     . (Join-Path $backendDir 'scripts\load-database-env.ps1')
@@ -23,7 +56,16 @@ if (Test-Path -LiteralPath $stopFile) {
     Remove-Item -LiteralPath $stopFile -Force
 }
 
-Write-Host 'Starting Windows SUMO watchdog only (127.0.0.1:8000).'
-Write-Host 'Docker frontend, FastAPI and Nginx are not touched.'
-& $python -u $watchdog
-exit $LASTEXITCODE
+Write-Host 'Windows SUMO watchdog starting (127.0.0.1:8000).'
+Write-Host 'No Docker, React or Linux FastAPI processes will be started.'
+Push-Location $backendDir
+try {
+    # Run synchronously: Task Scheduler sees this task as active while
+    # the watchdog is running. Do not detach it with Start-Process.
+    & $conda run --no-capture-output -n $condaEnv python -u $watchdog
+    $code = $LASTEXITCODE
+}
+finally {
+    Pop-Location
+}
+if ($code -ne 0) { throw "SUMO watchdog exited with code $code. See logs/sumo_watchdog.log." }
