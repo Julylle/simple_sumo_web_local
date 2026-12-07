@@ -44,8 +44,27 @@ if ($listener) {
     }
 }
 
-# Preserve the same Conda activation environment as the original start.ps1,
-# including Windows DLL search paths and any conda activation scripts.
+# Explicitly activate Conda in this PowerShell session (including when
+# Task Scheduler uses -NoProfile). This preserves conda activation scripts
+# and the DLL search path, just like an interactive "conda activate sumo_web".
+$hook = (& $conda 'shell.powershell' 'hook') | Out-String
+if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($hook)) {
+    throw 'Conda PowerShell hook failed.'
+}
+$hook | Invoke-Expression
+conda activate $condaEnv
+if ($env:CONDA_DEFAULT_ENV -ne $condaEnv) {
+    throw "Conda activation failed: expected $condaEnv, got $env:CONDA_DEFAULT_ENV"
+}
+$python = Join-Path $env:CONDA_PREFIX 'python.exe'
+if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+    throw "Activated Conda Python not found: $python"
+}
+$activation = "$(Get-Date -Format o) Activated Conda: $env:CONDA_DEFAULT_ENV; Python: $python"
+Write-Host $activation
+Add-Content -LiteralPath (Join-Path $logsDir 'sumo_start.log') -Value $activation
+
+# Load Windows database configuration after activation, before launching SUMO.
 $databaseEnv = Join-Path $backendDir 'database\.env'
 if (Test-Path -LiteralPath $databaseEnv -PathType Leaf) {
     . (Join-Path $backendDir 'scripts\load-database-env.ps1')
@@ -62,7 +81,7 @@ Push-Location $backendDir
 try {
     # Run synchronously: Task Scheduler sees this task as active while
     # the watchdog is running. Do not detach it with Start-Process.
-    & $conda run --no-capture-output -n $condaEnv python -u $watchdog
+    & $python -u $watchdog
     $code = $LASTEXITCODE
 }
 finally {
