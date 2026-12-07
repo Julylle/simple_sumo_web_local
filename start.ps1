@@ -44,7 +44,6 @@ if (-not (Test-Path -LiteralPath $watchdogScript -PathType Leaf)) {
 # manual mode below is intentionally unchanged for local development.
 if ($Scheduled) {
     $ErrorActionPreference = 'Stop'
-    $pythonScript = Join-Path $env:CONDA_PREFIX 'python.exe'
     # Do not start a second SUMO supervisor or backend watchdog on the same host.
     $existingSupervisors = @(
         Get-CimInstance Win32_Process | Where-Object {
@@ -83,9 +82,8 @@ if ($Scheduled) {
 
     if (-not $BackendOnly) {
         if (-not (Get-NetTCPConnection -LocalPort 5173 -State Listen -ErrorAction SilentlyContinue)) {
-            $npm = (Get-Command 'npm.cmd' -ErrorAction Stop).Source
-            $frontendProcess = Start-Process -FilePath $npm `
-                -ArgumentList 'run dev -- --host 127.0.0.1 --port 5173 --strictPort' `
+            $frontendProcess = Start-Process -FilePath 'cmd.exe' `
+                -ArgumentList '/c npm run dev -- --host 127.0.0.1 --port 5173 --strictPort' `
                 -WorkingDirectory $FRONTEND_DIR `
                 -RedirectStandardOutput (Join-Path $LOG_DIR 'frontend.log') `
                 -RedirectStandardError (Join-Path $LOG_DIR 'frontend_error.log') `
