@@ -15,8 +15,8 @@ Do not alter that working portproxy or `SUMO_API_UPSTREAM` merely to use this sc
 
 ## Before first run
 
-1. Confirm the licensed Windows account has access to SUMO, Python
-   `C:\ProgramData\miniconda3\envs\sumo_web\python.exe`, model data and
+1. Confirm the licensed Windows account has access to SUMO, the `sumo_web`
+   Conda environment (`C:\ProgramData\miniconda3\Scripts\conda.exe`), model data and
    optional database settings in `backend\database\.env`.
 2. Disable old Task Scheduler tasks invoking `start.ps1 -BackendOnly` or
    `backend_watchdog.py`, and stop their watchdog(s) and any old Windows
@@ -64,7 +64,9 @@ Open `taskschd.msc`, choose **Create Task**, then:
   attempts). Do not set an arbitrary execution time limit; uncheck *Stop the
   task if it runs longer than ...*. Allow the task to be run on demand.
 
-The Task Scheduler action runs the watchdog **directly and continuously**.
+The script runs `conda run --no-capture-output -n sumo_web python` synchronously,
+so the SUMO DLL search path and activation environment match the older Windows
+startup path. The Task Scheduler action waits for the watchdog **continuously**.
 Do not wrap it with a `Start-Process` that detaches the watchdog; that would
 make Task Scheduler think the task ended.
 
